@@ -1,0 +1,72 @@
+name: Provision from template
+
+# create: default branch creation from "Use this template"
+# push (path filter): initial commit from template includes .github/NEEDS_PROVISION
+# workflow_dispatch: manual retry
+on:
+  create:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: provision-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  provision:
+    if: >-
+      github.repository != 'CubsResearch/ml-template'
+      && (github.ref_name == 'main' || github.ref_name == 'master')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Skip if already provisioned
+        id: check
+        run: |
+          if ! grep -rq --exclude-dir=.git -e 'ml-template' -e 'ml_template' .; then
+            echo "provisioned=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "provisioned=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Find-and-replace template names
+        if: steps.check.outputs.provisioned == 'false'
+        env:
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          set -euo pipefail
+          PKG_NAME="${REPO_NAME//-/_}"
+
+          if [ "$REPO_NAME" = "ml-template" ]; then
+            echo "Refusing to provision: repository name is still ml-template."
+            exit 1
+          fi
+
+          if [ -d src/ml_template ]; then
+            git mv src/ml_template "src/${PKG_NAME}"
+          fi
+
+          while IFS= read -r -d '' file; do
+            sed -i "s/ml-template/${REPO_NAME}/g" "$file"
+            sed -i "s/ml_template/${PKG_NAME}/g" "$file"
+          done < <(grep -rIl --exclude-dir=.git -e 'ml-template' -e 'ml_template' . | tr '\n' '\0')
+
+      - name: Commit and push
+        if: steps.check.outputs.provisioned == 'false'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git diff --quiet && git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+
+          git add -A
+          git commit -m "Provision repository from ml-template"
+          git push
